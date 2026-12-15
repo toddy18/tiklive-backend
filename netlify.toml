@@ -1,0 +1,8 @@
+[build]
+  publish = "public"
+
+[server]
+  path = ["/socket.io/*"]
+
+[server.scale]
+  max = 1
