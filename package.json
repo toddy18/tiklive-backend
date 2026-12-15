@@ -7,9 +7,9 @@
     "start": "node server.js"
   },
   "dependencies": {
-    "cors": "^2.8.5",
+    "@netlify/server": "0.2.1",
     "express": "^4.18.2",
     "socket.io": "^4.7.2",
-    "tiktok-live-connector": "*"
+    "tiktok-live-connector": "2.6.0"
   }
 }

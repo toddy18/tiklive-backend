@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TikLive Companion Mobile</title>
+    <!-- Socket.IO Cliente -->
+    <script src="/socket.io/socket.io.js" defer></script>
+    <script src="/companion.js" defer></script>
+    <style>
+        :root {
+            --bg-color: #0f172a;
+            --card-bg: #1e293b;
+            --accent: #00f2fe;
+            --accent-pink: #fe2c55;
+            --text: #f8fafc;
+            --text-dim: #94a3b8;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        body { background: var(--bg-color); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
+        
+        header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: var(--card-bg); border-bottom: 1px solid #334155; }
+        h1 { font-size: 1.1rem; font-weight: 700; color: var(--accent); }
+        .top-btns { display: flex; gap: 8px; }
+        button { background: #334155; color: var(--text); border: none; padding: 6px 12px; border-radius: 6px; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+        button.primary { background: var(--accent-pink); color: white; }
+        
+        .container { padding: 12px; flex: 1; display: flex; flex-direction: column; gap: 12px; max-width: 600px; margin: 0 auto; width: 100%; }
+        
+        .card { background: var(--card-bg); border-radius: 10px; padding: 12px; border: 1px solid #334155; }
+        
+        .connection-box { display: flex; gap: 8px; }
+        input { flex: 1; background: #0f172a; border: 1px solid #475569; border-radius: 6px; padding: 8px 12px; color: white; font-size: 0.9rem; }
+        
+        .status-bar { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; color: var(--text-dim); margin-top: 6px; }
+        .indicator { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; }
+        
+        .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: center; }
+        .metric-box { background: #0f172a; padding: 8px; border-radius: 8px; }
+        .metric-value { font-size: 1rem; font-weight: bold; color: var(--accent); }
+        .metric-label { font-size: 0.7rem; color: var(--text-dim); }
+
+        .feed-container { flex: 1; display: flex; flex-direction: column; min-height: 250px; background: var(--card-bg); border-radius: 10px; border: 1px solid #334155; overflow: hidden; }
+        .feed-header { display: flex; border-bottom: 1px solid #334155; }
+        .tab { flex: 1; padding: 10px; text-align: center; font-size: 0.8rem; font-weight: 600; color: var(--text-dim); cursor: pointer; background: #1e293b; border: none; }
+        .tab.active { color: var(--accent); border-bottom: 2px solid var(--accent); background: #0f172a; }
+        
+        .feed-list { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; max-height: 300px; }
+        .feed-item { background: #0f172a; padding: 8px 10px; border-radius: 6px; font-size: 0.85rem; border-left: 3px solid var(--accent); }
+        .feed-item.gift { border-left-color: #f59e0b; }
+        .username { font-weight: bold; color: var(--accent); }
+        .badge { background: #334155; font-size: 0.65rem; padding: 1px 4px; border-radius: 4px; margin-left: 4px; color: #fde047; }
+
+        /* Modal TTS Config */
+        .modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 100; justify-content: center; align-items: center; padding: 16px; }
+        .modal-content { background: var(--card-bg); color: var(--text); width: 100%; max-width: 460px; max-height: calc(100dvh - 32px); overflow-y: auto; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; border: 1px solid #475569; }
+        dialog.modal-content:not([open]) { display: none; }
+        dialog.modal-content { position: fixed; inset: 0; margin: auto; width: calc(100% - 32px); }
+        dialog::backdrop { background: rgba(0,0,0,0.8); }
+        .modal-header { display: flex; justify-content: space-between; align-items: center; font-weight: bold; }
+        .audio-section { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 12px; display: grid; gap: 10px; min-width: 0; }
+        .audio-section h3 { font-size: 0.9rem; color: var(--accent); }
+        .audio-section label, .audio-note { font-size: 0.8rem; color: var(--text-dim); }
+        .audio-note { line-height: 1.4; overflow-wrap: anywhere; }
+        #audioStatus { position: sticky; bottom: 0; background: var(--card-bg); padding: 8px 0 2px; border-top: 1px solid #334155; }
+        .audio-section select { width: 100%; background: var(--card-bg); color: var(--text); padding: 7px; border-radius: 6px; border: 1px solid #475569; }
+        .audio-section input[type="range"] { display: block; width: 100%; padding: 0; accent-color: var(--accent); }
+        .audio-section input[type="checkbox"] { accent-color: var(--accent); }
+        .audio-grid { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .audio-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        .audio-section input[type="file"], .audio-section input[type="text"], .connection-box input { width: 100%; min-width: 0; }
+        button:disabled { opacity: 0.55; cursor: not-allowed; }
+        .feed-item.follow { border-left-color: #fe2c55; }
+        .feed-item[hidden] { display: none; }
+        
+        /* Overlay Mode */
+        .overlay-mode { display: none; position: fixed; inset: 0; background: transparent; z-index: 999; pointer-events: none; padding: 20px; flex-direction: column; justify-content: flex-end; }
+        .floating-alert { background: rgba(15, 23, 42, 0.9); border-left: 4px solid var(--accent-pink); padding: 12px; border-radius: 8px; margin-bottom: 8px; animation: fadeInOut 4s forwards; pointer-events: auto; }
+        @keyframes fadeInOut { 0% { opacity: 0; transform: translateY(20px); } 15% { opacity: 1; transform: translateY(0); } 85% { opacity: 1; } 100% { opacity: 0; display: none; } }
+    </style>
+</head>
+<body>
+
+    <header id="mainHeader">
+        <h1>⚡ TikLive Companion</h1>
+        <div class="top-btns">
+            <button onclick="document.getElementById('ttsModal').showModal()">Sonido y voz</button>
+            <button onclick="toggleOverlay()">📺 Overlay</button>
+            <button onclick="toggleModal('helpModal')">❓ Ayuda</button>
+        </div>
+    </header>
+
+    <div class="container" id="mainContainer">
+        <!-- Conexión -->
+        <div class="card">
+            <div class="connection-box">
+                <input type="text" id="inputUsername" placeholder="@usuario_tiktok">
+                <button class="primary" id="btnConnect" disabled>Conectar</button>
+                <button id="btnDisconnect" hidden>Salir del live</button>
+            </div>
+            <div class="status-bar">
+                <div class="indicator" id="statusIndicator"></div>
+                <span id="statusText" role="status">Conectando al panel…</span>
+            </div>
+        </div>
+
+        <!-- Métricas -->
+        <div class="metrics">
+            <div class="metric-box"><div class="metric-value" id="viewerCount">0</div><div class="metric-label">Vistas</div></div>
+            <div class="metric-box"><div class="metric-value" id="likeCount">0</div><div class="metric-label">Likes</div></div>
+            <div class="metric-box"><div class="metric-value" id="diamondCount">0</div><div class="metric-label">Monedas</div></div>
+            <div class="metric-box"><div class="metric-value" id="followerCount">0</div><div class="metric-label">Seguidores</div></div>
+        </div>
+
+        <!-- Feed en vivo -->
+        <div class="feed-container">
+            <div class="feed-header">
+                <button class="tab active" data-filter="all" aria-pressed="true">Todo</button>
+                <button class="tab" data-filter="chat" aria-pressed="false">Chat</button>
+                <button class="tab" data-filter="gift" aria-pressed="false">Regalos</button>
+                <button class="tab" data-filter="follow" aria-pressed="false">Seguidores</button>
+            </div>
+            <div class="feed-list" id="feedList">
+                <div class="feed-item">Sistema listo. Conecta tu cuenta arriba.</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Overlay View -->
+    <div class="overlay-mode" id="overlayView">
+        <div style="position: absolute; top: 10px; right: 10px; pointer-events: auto;">
+            <button onclick="toggleOverlay()" style="background: rgba(0,0,0,0.6); color: white;">Salir Overlay</button>
+        </div>
+        <div id="overlayAlerts" style="display: flex; flex-direction: column; gap: 8px;"></div>
+    </div>
+
+    <dialog id="ttsModal" class="modal-content" aria-labelledby="audioTitle">
+        <div class="modal-header"><h2 id="audioTitle">Sonido y voz</h2><form method="dialog"><button>Cerrar</button></form></div>
+        <p class="audio-note">Ajustes de esta pestaña. La voz y los sonidos no usan créditos de Euler.</p>
+        <section class="audio-section" aria-labelledby="alertsTitle">
+            <h3 id="alertsTitle">Sonidos de alertas</h3>
+            <label for="followSound">Nuevo seguidor</label>
+            <select id="followSound"><option value="chime">Campanita</option><option value="spark">Destello</option><option value="off">Sin sonido</option></select>
+            <label for="followFile">Archivo para seguidores (opcional)</label>
+            <input id="followFile" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a">
+            <button id="testFollow">Probar seguidor</button>
+            <label for="giftSound">Regalo recibido</label>
+            <select id="giftSound"><option value="spark">Destello</option><option value="chime">Campanita</option><option value="off">Sin sonido</option></select>
+            <label for="giftFile">Archivo para regalos (opcional)</label>
+            <input id="giftFile" type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a">
+            <button id="testGift">Probar regalo</button>
+            <label for="soundVolume">Volumen de alertas <output for="soundVolume" id="soundVolumeValue">55 %</output><input id="soundVolume" type="range" min="0" max="100" value="55"></label>
+        </section>
+        <section class="audio-section" aria-labelledby="voiceTitle">
+            <h3 id="voiceTitle">Lectura en voz alta</h3>
+            <div class="audio-grid">
+                <label><input type="checkbox" id="readChat" checked> Leer chat</label>
+                <label><input type="checkbox" id="readName"> Leer nombre</label>
+                <label><input type="checkbox" id="readFollow"> Anunciar seguidores</label>
+                <label><input type="checkbox" id="readGift"> Anunciar regalos</label>
+            </div>
+            <label for="nameStyle">Nombre que se lee</label>
+            <select id="nameStyle"><option value="nickname">Nombre visible</option><option value="handle">Usuario (@)</option></select>
+            <label for="voiceSelect">Voz general</label>
+            <select id="voiceSelect"><option value="">Predeterminada</option></select>
+            <div class="audio-grid">
+                <label for="voiceRate">Velocidad <output for="voiceRate" id="voiceRateValue">1.0×</output><input id="voiceRate" type="range" min="0.5" max="2" step="0.1" value="1"></label>
+                <label for="voicePitch">Tono <output for="voicePitch" id="voicePitchValue">1.0</output><input id="voicePitch" type="range" min="0.5" max="2" step="0.1" value="1"></label>
+            </div>
+            <label for="voiceVolume">Volumen de voz <output for="voiceVolume" id="voiceVolumeValue">100 %</output><input id="voiceVolume" type="range" min="0" max="100" value="100"></label>
+            <div class="audio-actions"><button id="testVoice">Probar voz</button><button id="stopAudio">Detener audio</button></div>
+        </section>
+        <section class="audio-section" aria-labelledby="vipTitle">
+            <h3 id="vipTitle">Voces VIP</h3>
+            <form id="vipForm" class="audio-section">
+                <label for="vipUser">Usuario de TikTok</label>
+                <input type="text" id="vipUser" placeholder="@usuario" maxlength="25" required>
+                <label for="vipVoiceSelect">Voz del espectador</label>
+                <select id="vipVoiceSelect"><option value="">Predeterminada</option></select>
+                <button>Asignar voz</button>
+            </form>
+            <div id="vipList" class="audio-note"></div>
+        </section>
+        <p id="audioStatus" class="audio-note" role="status">Prueba una alerta antes de entrar al live. Cada archivo puede durar hasta 15 segundos (5 MB).</p>
+    </dialog>
+
+    <!-- Modal Ayuda -->
+    <div class="modal" id="helpModal">
+        <div class="modal-content">
+            <div class="modal-header"><span>¿Cómo usar?</span><button onclick="toggleModal('helpModal')">✕</button></div>
+            <p style="font-size: 0.85rem; line-height: 1.4; color: var(--text-dim);">
+                1. Ingresa el usuario que está transmitiendo en TikTok y pulsa Conectar.<br>
+                2. Usa Sonido y voz para ajustar y probar las alertas.<br>
+                3. Abre el modo Overlay para mostrar regalos y nuevos seguidores.<br>
+                4. Pulsa Salir del live cuando termines de usar el panel.
+            </p>
+        </div>
+    </div>
+
+</body>
+</html>
