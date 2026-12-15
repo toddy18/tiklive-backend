@@ -4,8 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TikLive Companion Mobile</title>
-    <!-- Socket.IO Cliente -->
-    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
     <style>
         :root {
             --bg-color: #0f172a;
@@ -75,13 +73,13 @@
     <div class="container" id="mainContainer">
         <!-- Conexión -->
         <div class="card">
-            <div class="connection-box">
-                <input type="text" id="inputUsername" placeholder="@usuario_tiktok">
-                <button class="primary" id="btnConnect">Conectar</button>
-            </div>
+            <form class="connection-box" id="liveConnection">
+                <input type="text" id="inputUsername" placeholder="@usuario_tiktok" aria-label="Usuario de TikTok" maxlength="25" autocapitalize="none" spellcheck="false" required>
+                <button type="submit" class="primary" id="btnConnect">Conectar</button>
+            </form>
             <div class="status-bar">
                 <div class="indicator" id="statusIndicator"></div>
-                <span id="statusText">Desconectado</span>
+                <span id="statusText" role="status">Desconectado</span>
             </div>
         </div>
 
@@ -136,24 +134,22 @@
         <div class="modal-content">
             <div class="modal-header"><span>¿Cómo usar?</span><button onclick="toggleModal('helpModal')">✕</button></div>
             <p style="font-size: 0.85rem; line-height: 1.4; color: var(--text-dim);">
-                1. Despliega tu servidor backend (Node.js) en Render.<br>
-                2. Cambia la URL del Socket en el código frontend.<br>
-                3. Abre esta web en tu celular, ingresa tu usuario y conéctate.<br>
-                4. Usa el modo overlay en tu segundo dispositivo para mostrar alertas transparentes.
+                1. Escribe el @usuario de TikTok que está transmitiendo y pulsa Conectar.<br>
+                2. Recibe sus comentarios, regalos, likes, nuevos seguidores y espectadores en tiempo real.<br>
+                3. Para cambiar de LIVE, escribe otro @usuario y pulsa Conectar. Usa el modo overlay para mostrar las alertas de regalos.
             </p>
         </div>
     </div>
 
     <script>
-        // Cambiar por tu URL pública de Render (ej: https://tu-servidor.onrender.com)
-        const socket = io('http://localhost:3000');
-
-        let totalLikes = 0;
+        const usernameInput = document.getElementById('inputUsername');
+        const connectButton = document.getElementById('btnConnect');
+        let activeLive = null;
         let totalDiamonds = 0;
         let totalFollowers = 0;
         let currentTab = 'all';
         let voices = [];
-        let vipVoices = {};
+        const vipVoices = Object.create(null);
 
         // Cargar Voces del Navegador
         function loadVoices() {
@@ -178,52 +174,173 @@
             loadVoices();
         }
 
-        // Conexión
-        document.getElementById('btnConnect').addEventListener('click', () => {
-            const username = document.getElementById('inputUsername').value;
-            if (!username) return alert('Ingresa un usuario de TikTok');
-            socket.emit('connect-tiktok', { username });
-        });
+        function selectedUsername() {
+            return usernameInput.value.trim().replace(/^@/, '').toLowerCase();
+        }
 
-        socket.on('status-update', (data) => {
-            const ind = document.getElementById('statusIndicator');
-            const txt = document.getElementById('statusText');
-            if (data.status === 'connected') {
-                ind.style.background = '#00f2fe';
-                txt.innerText = `En vivo: @${data.username}`;
-            } else {
-                ind.style.background = '#ef4444';
-                txt.innerText = data.message || 'Desconectado';
+        function updateConnectButton() {
+            connectButton.textContent = activeLive?.username === selectedUsername() ? 'Desconectar' : 'Conectar';
+        }
+
+        function setStatus(message, color) {
+            document.getElementById('statusIndicator').style.background = color;
+            document.getElementById('statusText').textContent = message;
+        }
+
+        function disconnectLive(message = 'Desconectado') {
+            const live = activeLive;
+            activeLive = null;
+            if (live) {
+                clearTimeout(live.timer);
+                live.request.abort();
+                live.socket?.close();
+            }
+            window.speechSynthesis?.cancel();
+            setStatus(message, '#ef4444');
+            updateConnectButton();
+        }
+
+        function resetLiveDisplay() {
+            totalDiamonds = 0;
+            totalFollowers = 0;
+            for (const metric of ['viewerCount', 'likeCount', 'diamondCount', 'followerCount']) {
+                document.getElementById(metric).textContent = '0';
+            }
+            document.getElementById('feedList').replaceChildren();
+            document.getElementById('overlayAlerts').replaceChildren();
+        }
+
+        const closeMessages = {
+            4005: 'El LIVE ha finalizado.',
+            4401: 'Euler Stream rechazó la sesión. Intenta conectar de nuevo.',
+            4403: 'Euler Stream no autorizó la conexión a este LIVE.',
+            4404: 'Este usuario no está transmitiendo en vivo.',
+            4429: 'Euler Stream alcanzó el límite de conexiones simultáneas.'
+        };
+
+        usernameInput.addEventListener('input', updateConnectButton);
+        document.getElementById('liveConnection').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const username = selectedUsername();
+            if (!/^[a-z0-9_.]{1,24}$/.test(username) || username.endsWith('.')) {
+                setStatus('Ingresa un nombre de usuario válido de TikTok.', '#ef4444');
+                return;
+            }
+            if (activeLive?.username === username) {
+                disconnectLive();
+                return;
+            }
+
+            disconnectLive();
+            resetLiveDisplay();
+            const live = { username, request: new AbortController() };
+            activeLive = live;
+            updateConnectButton();
+            setStatus(`Conectando con @${username}…`, '#f59e0b');
+            live.timer = setTimeout(() => disconnectLive('El LIVE no respondió a tiempo. Intenta de nuevo.'), 25000);
+
+            try {
+                const response = await fetch('/api/euler-session', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username }),
+                    signal: live.request.signal
+                });
+                const session = await response.json().catch(() => null);
+                if (activeLive !== live) return;
+                if (!response.ok || !session?.token) {
+                    disconnectLive(session?.message || (response.status === 429
+                        ? 'Demasiados intentos. Espera un minuto e intenta de nuevo.'
+                        : 'No se pudo iniciar la conexión con Euler Stream.'));
+                    return;
+                }
+
+                const url = new URL('wss://ws.eulerstream.com');
+                url.search = new URLSearchParams({
+                    uniqueId: username,
+                    jwtKey: session.token,
+                    'features.schemaVersion': 'v2',
+                    'features.bundleEvents': 'true',
+                    'features.rawMessages': 'false'
+                });
+                live.socket = new WebSocket(url);
+                live.socket.addEventListener('message', ({ data }) => {
+                    if (activeLive !== live) return;
+                    let payload;
+                    try { payload = JSON.parse(data); } catch { return; }
+                    const messages = Array.isArray(payload?.messages) ? payload.messages : [payload];
+                    for (const message of messages) {
+                        if (activeLive !== live) break;
+                        if (message?.type) handleLiveEvent(message.type, message.data || {}, live);
+                    }
+                });
+                live.socket.addEventListener('close', ({ code }) => {
+                    if (activeLive === live) disconnectLive(closeMessages[code] || 'Se cerró la conexión. Puedes volver a conectar.');
+                });
+            } catch {
+                if (activeLive === live) disconnectLive('No se pudo conectar con Euler Stream. Intenta de nuevo.');
             }
         });
 
-        // Eventos en tiempo real
-        socket.on('chat-event', (data) => {
-            addFeedItem('chat', `<span class="username">@${data.uniqueId}</span>: ${data.comment}`);
-            speakText(data.uniqueId, data.comment);
-        });
+        function updateMetric(id, value) {
+            if ((typeof value === 'number' || /^\d+$/.test(value ?? '')) && Number.isFinite(Number(value))) {
+                document.getElementById(id).textContent = value;
+            }
+        }
 
-        socket.on('gift-event', (data) => {
-            totalDiamonds += data.diamondCount;
-            document.getElementById('diamondCount').innerText = totalDiamonds;
-            addFeedItem('gift', `<span class="username">@${data.uniqueId}</span> envió <strong style="color:#f59e0b">${data.giftName}</strong> (x${data.repeatCount}) 💎${data.diamondCount}`);
-            showOverlayAlert(`🎁 @${data.uniqueId} envió ${data.giftName} (x${data.repeatCount})`);
-        });
-
-        socket.on('like-event', (data) => {
-            totalLikes = data.totalLikeCount;
-            document.getElementById('likeCount').innerText = totalLikes;
-        });
-
-        socket.on('follow-event', (data) => {
-            totalFollowers++;
-            document.getElementById('followerCount').innerText = totalFollowers;
-            addFeedItem('chat', `<span class="username">@${data.uniqueId}</span> comenzó a seguirte! ❤️`);
-        });
-
-        socket.on('room-user-event', (data) => {
-            document.getElementById('viewerCount').innerText = data.viewerCount;
-        });
+        function handleLiveEvent(type, data, live) {
+            const username = data.user?.displayId || data.user?.uniqueId || data.user?.nickname || 'Espectador';
+            switch (type) {
+                case 'roomInfo':
+                    clearTimeout(live.timer);
+                    setStatus(`En vivo: @${live.username}`, '#00f2fe');
+                    updateMetric('viewerCount', data.user_count ?? data.viewerCount);
+                    break;
+                case 'room.status':
+                    if (data.state === 'connected') {
+                        clearTimeout(live.timer);
+                        setStatus(`En vivo: @${live.username}`, '#00f2fe');
+                    } else if (data.state === 'reconnecting') {
+                        setStatus(`Reconectando con @${live.username}…`, '#f59e0b');
+                    } else if (data.state === 'ended' || data.state === 'offline') {
+                        disconnectLive(data.state === 'ended' ? closeMessages[4005] : closeMessages[4404]);
+                    }
+                    break;
+                case 'WebcastChatMessage':
+                    if (typeof data.comment !== 'string') break;
+                    addFeedItem('chat', username, `: ${data.comment}`);
+                    speakText(username, data.comment);
+                    break;
+                case 'WebcastGiftMessage': {
+                    const gift = data.giftDetails ?? data.gift;
+                    if ((gift?.combo || Number(gift?.giftType) === 1) && !Number(data.repeatEnd)) break;
+                    const count = Math.max(1, Number(data.repeatCount) || 1);
+                    const name = gift?.giftName || gift?.name || 'un regalo';
+                    const coins = (Number(gift?.diamondCount) || 0) * count;
+                    totalDiamonds += coins;
+                    updateMetric('diamondCount', totalDiamonds);
+                    addFeedItem('gift', username, ` envió ${name} (x${count}) 💎${coins}`);
+                    showOverlayAlert(`🎁 @${username} envió ${name} (x${count})`);
+                    break;
+                }
+                case 'WebcastLikeMessage':
+                    updateMetric('likeCount', data.totalLikeCount);
+                    break;
+                case 'WebcastSocialMessage':
+                    if (Number(data.action) !== 1 && !data.common?.displayText?.key?.includes('follow')) break;
+                    updateMetric('followerCount', ++totalFollowers);
+                    addFeedItem('chat', username, ' comenzó a seguir al creador ❤️');
+                    break;
+                case 'WebcastRoomUserSeqMessage':
+                    updateMetric('viewerCount', data.viewerCount ?? data.totalUser);
+                    break;
+                case 'WebcastControlMessage':
+                    if (Number(data.action) === 3 || data.action === 'CONTROL_ACTION_STREAM_ENDED') {
+                        disconnectLive(closeMessages[4005]);
+                    }
+                    break;
+            }
+        }
 
         // TTS Reader
         function speakText(username, text) {
@@ -251,11 +368,14 @@
         }
 
         // UI Helpers
-        function addFeedItem(type, htmlContent) {
+        function addFeedItem(type, username, text) {
             const list = document.getElementById('feedList');
             const item = document.createElement('div');
             item.className = `feed-item ${type}`;
-            item.innerHTML = htmlContent;
+            const author = document.createElement('span');
+            author.className = 'username';
+            author.textContent = `@${username}`;
+            item.append(author, text);
             list.prepend(item);
             if (list.childElementCount > 50) list.lastChild.remove();
         }
