@@ -1,109 +1,91 @@
 const express = require('express');
-const http = require('http');
+const { createServer } = require('node:http');
+const { join } = require('node:path');
 const { Server } = require('socket.io');
-const cors = require('cors');
-const TikTokLive = require('tiktok-live-connector');
+const { TikTokLiveConnection, UserOfflineError } = require('tiktok-live-connector');
 
 const app = express();
-app.use(cors());
+app.get('/', (req, res) => res.sendFile(join(__dirname, 'public', 'index.html')));
 
-const server = http.createServer(app);
-const io = new Server(server, {
-    cors: {
-        origin: "*",
-        methods: ["GET", "POST"]
-    }
-});
-
-let tiktokConnection = null;
+const server = createServer(app);
+const io = new Server(server, { transports: ['websocket'] });
 
 io.on('connection', (socket) => {
-    console.log('Cliente web conectado:', socket.id);
+    let activeConnection;
 
-    socket.on('connect-tiktok', (data) => {
-        const username = data.username.replace('@', '').trim();
-        
-        if (!username) {
-            socket.emit('status-update', { status: 'error', message: 'Usuario inválido' });
+    function disconnectTikTok() {
+        const connection = activeConnection;
+        activeConnection = undefined;
+        if (connection) void connection.disconnect().catch(() => {});
+    }
+
+    socket.on('connect-tiktok', async (data) => {
+        const username = typeof data?.username === 'string' ? data.username.trim().replace(/^@/, '') : '';
+        if (!/^[a-zA-Z0-9_.]{1,24}$/.test(username)) {
+            socket.emit('status-update', { status: 'error', message: 'Ingresa un nombre de usuario válido de TikTok.' });
             return;
         }
 
-        console.log(`Conectando al Live de: @${username}`);
-        
-        if (tiktokConnection) {
-            try { tiktokConnection.disconnect(); } catch (e) {}
-        }
-
+        disconnectTikTok();
+        let connection;
         try {
-            // Obtener el constructor correctamente desde el paquete de zerodytrash
-            const ConnectionConstructor = TikTokLive.WebcastPushConnection || TikTokLive.default || TikTokLive;
-            
-            tiktokConnection = new ConnectionConstructor(username, {
-                enableExtendedGiftInfo: true,
-                requestOptions: {
-                    headers: {
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-                        'Origin': 'https://www.tiktok.com',
-                        'Referer': 'https://www.tiktok.com/'
-                    }
-                }
-            });
+            connection = new TikTokLiveConnection(username, { apiKey: process.env.EULER_API_KEY });
+            activeConnection = connection;
 
-            tiktokConnection.connect().then(state => {
-                console.log(`Conectado exitosamente a @${username} (Room ID: ${state.roomId})`);
-                io.emit('status-update', { status: 'connected', username: username });
-            }).catch(err => {
-                console.error('Error al conectar:', err);
-                io.emit('status-update', { status: 'error', message: 'Error al conectar (¿El usuario está en LIVE?)' });
-            });
-
-            tiktokConnection.on('chat', data => {
-                io.emit('chat-event', {
-                    uniqueId: data.uniqueId,
-                    nickname: data.nickname,
-                    comment: data.comment
+            const forward = (source, event, payload) => {
+                connection.on(source, (data) => {
+                    if (activeConnection !== connection) return;
+                    const mapped = payload(data);
+                    if (mapped) socket.emit(event, mapped);
                 });
+            };
+            const userId = (data) => data.user?.displayId || data.user?.nickname || 'usuario';
+
+            forward('chat', 'chat-event', (data) => ({ uniqueId: userId(data), comment: data.comment }));
+            forward('follow', 'follow-event', (data) => ({ uniqueId: userId(data) }));
+            forward('like', 'like-event', (data) => ({ totalLikeCount: Number(data.total) || 0 }));
+            forward('roomUser', 'room-user-event', (data) => ({ viewerCount: Number(data.total) || 0 }));
+            forward('gift', 'gift-event', (data) => {
+                const gift = data.gift;
+                if ((gift?.combo || gift?.type === 1) && !data.repeatEnd) return;
+                const repeatCount = Number(data.repeatCount) || 1;
+                return {
+                    uniqueId: userId(data),
+                    giftName: gift?.name || 'un regalo',
+                    diamondCount: (Number(gift?.diamondCount) || 0) * repeatCount,
+                    repeatCount
+                };
             });
 
-            tiktokConnection.on('gift', data => {
-                if (data.giftType === 1 && data.repeatEnd === 0) return;
-                io.emit('gift-event', {
-                    uniqueId: data.uniqueId,
-                    nickname: data.nickname,
-                    giftName: data.giftName,
-                    diamondCount: data.diamondCount * data.repeatCount,
-                    repeatCount: data.repeatCount
-                });
+            connection.on('error', () => console.warn('El conector de TikTok informó un error.'));
+            connection.on('streamEnd', () => {
+                if (activeConnection !== connection) return;
+                disconnectTikTok();
+                socket.emit('status-update', { status: 'disconnected', message: 'El Live ha finalizado.' });
+            });
+            connection.on('disconnected', () => {
+                if (activeConnection !== connection) return;
+                activeConnection = undefined;
+                socket.emit('status-update', { status: 'disconnected', message: 'Se perdió la conexión con TikTok. Vuelve a conectar.' });
             });
 
-            tiktokConnection.on('follow', data => {
-                io.emit('follow-event', { uniqueId: data.uniqueId, nickname: data.nickname });
-            });
-
-            tiktokConnection.on('like', data => {
-                io.emit('like-event', { totalLikeCount: data.totalLikeCount });
-            });
-
-            tiktokConnection.on('roomUser', data => {
-                io.emit('room-user-event', { viewerCount: data.viewerCount });
-            });
-
-            tiktokConnection.on('streamEnd', () => {
-                io.emit('status-update', { status: 'disconnected', message: 'El Live ha finalizado' });
-            });
-
-        } catch (e) {
-            console.error('Error crítico al instanciar:', e);
-            socket.emit('status-update', { status: 'error', message: 'Falla interna de conexión' });
+            await connection.connect();
+            if (activeConnection === connection) socket.emit('status-update', { status: 'connected', username });
+        } catch (error) {
+            if (connection && activeConnection !== connection) return;
+            disconnectTikTok();
+            const message = error instanceof UserOfflineError
+                ? 'Ese usuario no está transmitiendo en vivo en TikTok.'
+                : 'No se pudo abrir la transmisión de TikTok. Comprueba el usuario y que esté en vivo.';
+            socket.emit('status-update', { status: 'error', message });
         }
     });
 
-    socket.on('disconnect', () => {
-        console.log('Cliente desconectado');
-    });
+    socket.on('disconnect', disconnectTikTok);
 });
 
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
-    console.log(`Servidor corriendo en puerto ${PORT}`);
-});
+module.exports = server;
+
+if (require.main === module) {
+    server.listen(process.env.PORT || 3000);
+}
