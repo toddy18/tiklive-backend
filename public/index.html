@@ -77,11 +77,11 @@
         <div class="card">
             <div class="connection-box">
                 <input type="text" id="inputUsername" placeholder="@usuario_tiktok">
-                <button class="primary" id="btnConnect">Conectar</button>
+                <button class="primary" id="btnConnect" disabled>Conectar</button>
             </div>
             <div class="status-bar">
                 <div class="indicator" id="statusIndicator"></div>
-                <span id="statusText">Desconectado</span>
+                <span id="statusText" role="status">Conectando al servicio…</span>
             </div>
         </div>
 
@@ -145,8 +145,28 @@
     </div>
 
     <script>
-        // Cambiar por tu URL pública de Render (ej: https://tu-servidor.onrender.com)
-        const socket = io('http://localhost:3000');
+        const socket = window.io?.({ transports: ['websocket'] });
+        const connectButton = document.getElementById('btnConnect');
+        const statusIndicator = document.getElementById('statusIndicator');
+        const statusText = document.getElementById('statusText');
+
+        function showStatus(message, live = false) {
+            statusIndicator.style.background = live ? '#00f2fe' : '#ef4444';
+            statusText.textContent = message;
+        }
+
+        function showUnavailable() {
+            connectButton.disabled = true;
+            showStatus('No se pudo conectar al servicio. Comprueba tu conexión o recarga la página.');
+        }
+
+        socket?.on('connect', () => {
+            connectButton.disabled = false;
+            showStatus('Servicio disponible. Ingresa tu usuario de TikTok.');
+        });
+        socket?.on('connect_error', showUnavailable);
+        socket?.on('disconnect', showUnavailable);
+        if (!socket) showUnavailable();
 
         let totalLikes = 0;
         let totalDiamonds = 0;
@@ -179,49 +199,46 @@
         }
 
         // Conexión
-        document.getElementById('btnConnect').addEventListener('click', () => {
-            const username = document.getElementById('inputUsername').value;
+        connectButton.addEventListener('click', () => {
+            if (!socket?.connected) return showUnavailable();
+            const username = document.getElementById('inputUsername').value.trim();
             if (!username) return alert('Ingresa un usuario de TikTok');
+            connectButton.disabled = true;
+            showStatus('Buscando la transmisión en TikTok…');
             socket.emit('connect-tiktok', { username });
         });
 
-        socket.on('status-update', (data) => {
-            const ind = document.getElementById('statusIndicator');
-            const txt = document.getElementById('statusText');
-            if (data.status === 'connected') {
-                ind.style.background = '#00f2fe';
-                txt.innerText = `En vivo: @${data.username}`;
-            } else {
-                ind.style.background = '#ef4444';
-                txt.innerText = data.message || 'Desconectado';
-            }
+        socket?.on('status-update', (data) => {
+            connectButton.disabled = !socket.connected;
+            const live = data.status === 'connected';
+            showStatus(live ? `En vivo: @${data.username}` : data.message, live);
         });
 
         // Eventos en tiempo real
-        socket.on('chat-event', (data) => {
-            addFeedItem('chat', `<span class="username">@${data.uniqueId}</span>: ${data.comment}`);
+        socket?.on('chat-event', (data) => {
+            addFeedItem('chat', `<span class="username">@${escapeText(data.uniqueId)}</span>: ${escapeText(data.comment)}`);
             speakText(data.uniqueId, data.comment);
         });
 
-        socket.on('gift-event', (data) => {
+        socket?.on('gift-event', (data) => {
             totalDiamonds += data.diamondCount;
             document.getElementById('diamondCount').innerText = totalDiamonds;
-            addFeedItem('gift', `<span class="username">@${data.uniqueId}</span> envió <strong style="color:#f59e0b">${data.giftName}</strong> (x${data.repeatCount}) 💎${data.diamondCount}`);
+            addFeedItem('gift', `<span class="username">@${escapeText(data.uniqueId)}</span> envió <strong style="color:#f59e0b">${escapeText(data.giftName)}</strong> (x${data.repeatCount}) 💎${data.diamondCount}`);
             showOverlayAlert(`🎁 @${data.uniqueId} envió ${data.giftName} (x${data.repeatCount})`);
         });
 
-        socket.on('like-event', (data) => {
+        socket?.on('like-event', (data) => {
             totalLikes = data.totalLikeCount;
             document.getElementById('likeCount').innerText = totalLikes;
         });
 
-        socket.on('follow-event', (data) => {
+        socket?.on('follow-event', (data) => {
             totalFollowers++;
             document.getElementById('followerCount').innerText = totalFollowers;
-            addFeedItem('chat', `<span class="username">@${data.uniqueId}</span> comenzó a seguirte! ❤️`);
+            addFeedItem('chat', `<span class="username">@${escapeText(data.uniqueId)}</span> comenzó a seguirte! ❤️`);
         });
 
-        socket.on('room-user-event', (data) => {
+        socket?.on('room-user-event', (data) => {
             document.getElementById('viewerCount').innerText = data.viewerCount;
         });
 
@@ -251,6 +268,12 @@
         }
 
         // UI Helpers
+        function escapeText(value) {
+            const element = document.createElement('span');
+            element.textContent = value;
+            return element.innerHTML;
+        }
+
         function addFeedItem(type, htmlContent) {
             const list = document.getElementById('feedList');
             const item = document.createElement('div');
